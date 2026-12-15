@@ -41,6 +41,20 @@ class LocalUiTests(unittest.TestCase):
         )
         return urlopen(request, timeout=10)
 
+    def test_no_metadata_is_not_a_success_message(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "data"
+            data.mkdir()
+            for name, label in [("", "NO DATA"), ("signal.eeg", "INSUFFICIENT COVERAGE")]:
+                if name:
+                    (data / name).write_bytes(b"synthetic")
+                with self._post({"dataset": str(data), "output": str(root / label)},
+                                token=self.token) as response:
+                    result = json.loads(response.read())
+                self.assertIn(label, result["release_message"])
+                self.assertTrue(result["release_message"].startswith("HOLD"))
+
     def test_page_explains_that_data_stays_local(self) -> None:
         with urlopen(f"{self.base_url}/", timeout=5) as response:
             page = response.read().decode("utf-8")

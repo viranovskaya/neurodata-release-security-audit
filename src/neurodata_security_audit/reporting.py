@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterable
 from html import escape
 
-from .models import ScanReport, classify_release
+from .models import NO_INSPECTION, ScanReport, classify_release, inspection_summary
 
 
 def render_json(report: ScanReport) -> str:
@@ -108,7 +108,7 @@ def _append_detail_sections(lines: list[str], data: dict, findings: list[dict]) 
     else:
         lines.append("No findings.")
 
-    lines.extend(["", "## Skipped files and directories", ""])
+    lines.extend(["", "## Skipped or incomplete checks", ""])
     skipped = data["skipped_files"]
     if skipped:
         for item in skipped:
@@ -160,8 +160,7 @@ def render_markdown(report: ScanReport) -> str:
         "",
         "## Summary",
         "",
-        f"- Files inspected: {summary['files_inspected']}",
-        f"- Entries skipped: {summary['files_skipped']}",
+        f"- Files and format directories: {inspection_summary(data)}",
         f"- Files and folders accounted for: {summary['entries_total']}",
         f"- Files in the SHA-256 manifest: {summary['manifest_files']}",
         (
@@ -227,6 +226,9 @@ def render_markdown(report: ScanReport) -> str:
             )
         lines.extend([decision, ""])
         remediation = [item for item in findings if item["severity"] == severity]
+    elif release_state in NO_INSPECTION:
+        lines.extend([f"**HOLD: {NO_INSPECTION[release_state]}**", ""])
+        remediation = []
     elif release_state == "coverage_gaps":
         lines.extend(
             [
@@ -272,6 +274,8 @@ def render_markdown(report: ScanReport) -> str:
     else:
         if not integrity_ok:
             lines.append("Individual remediation is deferred until integrity passes.")
+        elif release_state in NO_INSPECTION:
+            lines.append("Check the input folder and rerun before making a release decision.")
         elif coverage_gap_count:
             lines.append(
                 "No automated remediation tasks. Review every coverage gap "

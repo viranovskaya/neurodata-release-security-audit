@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from .curator import write_texts_new
 from .html_report import render_html
+from .models import inspection_summary, release_message
 from .reporting import render_json, render_markdown
 from .scanner import scan_dataset
 
@@ -129,7 +130,7 @@ _PAGE = """<!doctype html>
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "The scan failed.");
-      status.className = "success";
+      status.className = result.release_message.startsWith("NOT APPROVED") ? "" : "error";
       status.replaceChildren();
       const title = document.createElement("strong");
       title.textContent = result.release_message;
@@ -300,26 +301,17 @@ class _LocalAuditHandler(BaseHTTPRequestHandler):
         finally:
             self.server.scan_lock.release()
 
-        summary = report.to_dict()["summary"]
-        integrity_ok = (
-            summary["manifest_recheck_passed"]
-            and summary["release_tree_recheck_passed"]
-        )
-        if not integrity_ok:
-            release_message = "STOP: the dataset changed during the scan."
-        elif summary["findings_high"]:
-            release_message = "HOLD: resolve high-priority findings before release."
-        else:
-            release_message = "Review required: the audit does not approve release."
+        data = report.to_dict()
+        summary = data["summary"]
         run_id = secrets.token_urlsafe(24)
         self.server.reports.clear()
         self.server.reports[run_id] = outputs[output / "audit.html"]
         self._write_json(
             HTTPStatus.OK,
             {
-                "release_message": release_message,
+                "release_message": release_message(summary),
                 "summary_lines": [
-                    f"{summary['files_inspected']} files inspected",
+                    inspection_summary(data),
                     f"{summary['findings_high']} high-priority findings",
                     f"{summary['findings_review']} review findings",
                     "Reports written to the folder you selected",

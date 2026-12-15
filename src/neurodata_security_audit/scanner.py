@@ -474,8 +474,21 @@ def _redact_report_paths(
     ):
         return report
 
+    # Keep joins across coverage, findings and manifest unambiguous after masking.
+    aliases = {}
+    used = set()
+    for path in sorted(set(paths)):
+        value = sensitive_path_terms.redact(email_terms.redact(known_terms.redact(path)))
+        alias = value
+        number = len(used)
+        while alias in used:
+            number += 1
+            alias = f"{value} [entry {number}]"
+        used.add(alias)
+        aliases[path] = alias
+
     def redact_path(path: str) -> str:
-        return sensitive_path_terms.redact(email_terms.redact(known_terms.redact(path)))
+        return aliases[path]
 
     return ScanReport(
         scanner_version=report.scanner_version,
@@ -949,7 +962,8 @@ def scan_dataset(
         unavailable_status: CoverageStatus = "unsupported_manual_review",
     ) -> bool:
         try:
-            report.findings.extend(reader())
+            reader_findings = reader()
+            report.findings.extend(reader_findings)
         except FormatReaderUnavailable:
             reader_unavailable(
                 relative_path,
@@ -973,6 +987,14 @@ def scan_dataset(
             )
             return False
         report.files_inspected.append(relative_path)
+        if any(f.code == "MATLAB_METADATA_COVERAGE_LIMIT" for f in reader_findings):
+            record_skip(
+                relative_path,
+                "MATLAB metadata coverage limit",
+                "Some MATLAB metadata was not inspected; review it manually",
+                entry_type=entry_type,
+            )
+            return True
         record_coverage(
             relative_path,
             entry_type,
@@ -1240,7 +1262,6 @@ def scan_dataset(
                 or is_archive_path(path)
             )
             if not prefix and format_placeholder:
-                report.files_inspected.append(relative_path)
                 report.skipped_files.append(
                     SkippedFile(
                         relative_path,
@@ -1268,7 +1289,6 @@ def scan_dataset(
                 )
                 continue
             if prefix.startswith(b"version https://git-lfs.github.com/spec/v1"):
-                report.files_inspected.append(relative_path)
                 report.skipped_files.append(
                     SkippedFile(
                         relative_path,
@@ -1393,15 +1413,21 @@ def scan_dataset(
             elif suffix in _EDF_SUFFIXES:
                 with _open_regular_file(path, file_token) as stream:
                     header = stream.read(256)
+                header_findings = inspect_edf_header(header, relative_path, known_terms)
+                report.findings.extend(header_findings)
+                if any(f.code == "MALFORMED_HEADER" for f in header_findings):
+                    record_skip(
+                        relative_path,
+                        "Truncated EDF/BDF header",
+                        "The common header was too short to inspect",
+                    )
+                    continue
                 report.files_inspected.append(relative_path)
                 record_coverage(
                     relative_path,
                     "file",
                     "header_or_structure_only",
                     "The EDF or BDF header was inspected; signal samples were not loaded",
-                )
-                report.findings.extend(
-                    inspect_edf_header(header, relative_path, known_terms)
                 )
             elif _is_nifti_path(path):
                 inspect_optional_metadata(

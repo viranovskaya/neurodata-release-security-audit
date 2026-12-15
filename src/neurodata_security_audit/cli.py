@@ -17,6 +17,7 @@ from .curator import (
     write_texts_new,
 )
 from .html_report import render_html
+from .models import inspection_counts, release_message
 from .reporting import render_json, render_markdown
 from .scanner import ScanPolicy, scan_dataset
 
@@ -171,13 +172,17 @@ def _scan(args: argparse.Namespace) -> int:
         summary["manifest_recheck_passed"]
         and summary["release_tree_recheck_passed"]
     )
+    counts = inspection_counts(data)
     print(
         "entries={entries_total} manifest={manifest_files} "
         "references={references_valid}/{references_checked} "
-        "inspected={files_inspected} skipped={files_skipped} "
+        "inspected={inspected} partial={partial} skipped={skipped} "
+        "full={full} bounded={bounded} "
         "high={findings_high} review={findings_review} info={findings_info} "
         "integrity={integrity}".format(
             integrity="ok" if integrity_ok else "failed",
+            inspected=counts["full"] + counts["bounded"],
+            **counts,
             **summary,
         )
     )
@@ -204,20 +209,8 @@ def _scan(args: argparse.Namespace) -> int:
     for path in requested:
         safe_path = f"report={path}".encode("ascii", errors="backslashreplace").decode()
         print(safe_path)
-    if not integrity_ok:
-        print("RELEASE STATE: STOP - scan integrity failed; run a new audit.")
-        return 2
-    if summary["findings_high"]:
-        print(
-            "RELEASE STATE: HOLD - reports were written, but high-priority "
-            "findings must be resolved before release."
-        )
-        return 1
-    print(
-        "RELEASE STATE: NOT APPROVED - review findings, coverage, and format "
-        "limits still require a curator decision."
-    )
-    return 0
+    print("RELEASE STATE:", release_message(summary))
+    return 2 if not integrity_ok else int(bool(summary["findings_high"]))
 
 
 def _checklist(args: argparse.Namespace) -> int:
