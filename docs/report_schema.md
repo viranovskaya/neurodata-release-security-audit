@@ -16,6 +16,14 @@ four release-wide records:
 - `container_members` lists supported archive directory entries without extraction;
 - `references` records supported cross-file links and their resolution status.
 
+The schema-2 inspected and skipped lists are activity records, not disjoint
+totals. The human-facing summary counts each file or format directory once:
+no reader inspection means skipped; an interrupted inspection means partial;
+otherwise the coverage entry distinguishes full metadata from a bounded
+header or structure check. Ordinary directories, links and special entries
+remain in the inventory. Neither full nor bounded means full signal inspection.
+An empty folder or signal-only selection cannot yield a clear decision.
+
 The scanner calculates the manifest again after metadata inspection. A changed or
 unreadable file makes `manifest_recheck_passed` false and produces a review finding.
 It also compares the complete release tree before and after the scan. Added, removed

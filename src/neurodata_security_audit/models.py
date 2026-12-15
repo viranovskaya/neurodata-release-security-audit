@@ -43,6 +43,8 @@ ReleaseState = Literal[
     "high_findings",
     "review_findings",
     "coverage_gaps",
+    "no_data",
+    "insufficient_coverage",
     "clear",
 ]
 
@@ -72,7 +74,53 @@ def classify_release(summary: Mapping[str, object]) -> tuple[ReleaseState, int]:
         return "review_findings", coverage_gaps
     if coverage_gaps:
         return "coverage_gaps", coverage_gaps
+    if not summary["files_inspected"]:
+        return ("insufficient_coverage" if summary["manifest_files"] else "no_data"), 0
     return "clear", 0
+
+
+NO_INSPECTION = {
+    "no_data": "NO DATA: no files found. Select a populated dataset folder and scan again.",
+    "insufficient_coverage": "INSUFFICIENT COVERAGE: no metadata inspected. Include the associated metadata files and scan again.",
+}
+
+
+def inspection_counts(data: dict) -> dict[str, int]:
+    """Partition reader targets; schema 2 retains overlapping activity logs."""
+    inspected = set(data["files_inspected"])
+    skipped = {item["path"] for item in data["skipped_files"]}
+    counts = dict(full=0, bounded=0, partial=0, skipped=0)
+    for entry in data["coverage"]:
+        if entry["entry_type"] not in {"file", "format_directory"}:
+            continue
+        path = entry["path"]
+        if path not in inspected:
+            counts["skipped"] += 1
+        elif path in skipped or entry["status"] in {"unsupported_manual_review", "not_traversed"}:
+            counts["partial"] += 1
+        elif entry["status"] == "fully_inspected_metadata":
+            counts["full"] += 1
+        else:
+            counts["bounded"] += 1
+    return counts
+
+
+def inspection_summary(data: dict) -> str:
+    return ("Full metadata: {full} | Header/structure only: {bounded} | "
+            "Partial: {partial} | Skipped: {skipped}").format(**inspection_counts(data))
+
+
+def release_message(summary: Mapping[str, object]) -> str:
+    state, _ = classify_release(summary)
+    if state in NO_INSPECTION:
+        return "HOLD - " + NO_INSPECTION[state]
+    return {
+        "integrity_failed": "STOP - scan integrity failed; run a new audit.",
+        "high_findings": "HOLD - resolve high-priority findings before release.",
+        "review_findings": "HOLD - curator review required.",
+        "coverage_gaps": "HOLD - manual review required for incomplete coverage.",
+        "clear": "NOT APPROVED - review coverage and format limits before sharing.",
+    }[state]
 
 
 @dataclass(frozen=True)

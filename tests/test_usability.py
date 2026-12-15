@@ -467,10 +467,8 @@ class UsabilityBenchmarkTests(unittest.TestCase):
         normalized = " ".join(rendered.split())
 
         self.assertNotIn("skipped or partially covered", normalized)
-        self.assertIn(
-            "1 listed entry needs manual review and is not counted as inspected.",
-            normalized,
-        )
+        self.assertIn("Partial: 0 | Skipped: 1", normalized)
+        self.assertIn("1 listed entry", normalized)
         self.assertIn('href="#coverage"', rendered)
 
     def test_inventory_report_explains_files_and_folders_count(self) -> None:

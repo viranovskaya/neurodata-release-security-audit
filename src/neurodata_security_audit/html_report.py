@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from html import escape
 
-from .models import ReleaseState, ScanReport, classify_release
+from .models import NO_INSPECTION, ReleaseState, ScanReport, classify_release, inspection_summary
 
 _STYLE = """
 :root {
@@ -778,6 +778,13 @@ def _remediation_content(
       scientific properties did not change unexpectedly.</li>
     </ol>
 """
+    elif release_state in NO_INSPECTION:
+        selected = []
+        secondary = []
+        decision = f'<div class="decision review">{NO_INSPECTION[release_state]}</div>'
+        queue_note = "Do not use this scan to decide whether to share the dataset."
+        empty_message = "No metadata inspected."
+        correction_steps = ""
     elif release_state == "coverage_gaps":
         selected = []
         secondary = []
@@ -921,6 +928,13 @@ def _release_state(
         "Yes — for the next review step, with the stated coverage and format "
         "limits. This is not permission to share the dataset."
     )
+    if release_state in NO_INSPECTION:
+        return (
+            "hold", "HOLD — " + NO_INSPECTION[release_state].partition(":")[0],
+            "Integrity checks do not establish metadata coverage.", "No.",
+            "No metadata was inspected.", NO_INSPECTION[release_state],
+            "No. Run a new scan with metadata before making a decision.",
+        )
     if release_state == "high_findings":
         plural = "s" if high_count != 1 else ""
         return (
@@ -1177,21 +1191,7 @@ def render_html(report: ScanReport, *, report_label: str | None = None) -> str:
         )
     else:
         high_action = ""
-    if coverage_gap_count:
-        coverage_card_context = (
-            f"{coverage_gap_count} listed "
-            f"entr{'ies need' if coverage_gap_count != 1 else 'y needs'} "
-            "manual review and "
-            f"{'are' if coverage_gap_count != 1 else 'is'} not counted as "
-            "inspected. Open Coverage."
-        )
-    else:
-        coverage_card_context = (
-            f"{summary['files_skipped']} "
-            f"{'files' if summary['files_skipped'] != 1 else 'file'} skipped. "
-            "This count excludes "
-            "folders and differs from the inventory total. Open Coverage."
-        )
+    coverage_card_context = inspection_summary(data)
     reference_summary = (
         f"{summary['references_valid']} valid of "
         f"{summary['references_checked']} checked"
@@ -1311,8 +1311,7 @@ def render_html(report: ScanReport, *, report_label: str | None = None) -> str:
     </a>
     {findings_card}
     <a class="card card-link" href="#coverage">
-      <div class="label">Files inspected by the scanner</div>
-      <div class="value">{summary["files_inspected"]}</div>
+      <div class="label">Files and format directories</div>
       <div class="context">{_text(coverage_card_context)}</div>
     </a>
     {reference_card}
@@ -1364,7 +1363,7 @@ def render_html(report: ScanReport, *, report_label: str | None = None) -> str:
   </section>
 
   <section>
-    <h2>Skipped files and directories</h2>
+    <h2>Skipped or incomplete checks</h2>
     {skipped_table}
   </section>
 

@@ -943,9 +943,33 @@ class ScannerTests(unittest.TestCase):
             findings = inspect_matlab_metadata(path, path.name)
         self.assertEqual(["first"], reader.call_args.kwargs["variable_names"])
         self.assertIn("MATLAB_METADATA_COVERAGE_LIMIT", {f.code for f in findings})
+        self.assertIn("Partial: 1", render_markdown(scan_dataset(self.root)))
+
+    def _clean_report(self) -> ScanReport:
+        (self.root / "metadata.json").write_text('{"TaskName":"rest"}', encoding="utf-8")
+        return scan_dataset(self.root)
+
+    def test_no_inspection_is_not_clear(self) -> None:
+        for name, state, label in [
+            ("", "no_data", "NO DATA"),
+            ("signal.eeg", "insufficient_coverage", "INSUFFICIENT COVERAGE"),
+        ]:
+            with self.subTest(name=name):
+                if name:
+                    (self.root / name).write_bytes(b"synthetic")
+                report = scan_dataset(self.root)
+                self.assertEqual(classify_release(report.to_dict()["summary"])[0], state)
+                for render in (render_html, render_markdown):
+                    page = render(report)
+                    self.assertIn(label, page)
+                    self.assertNotIn("No listed file needs correction", page)
+                    self.assertNotIn("No immediate remediation tasks.", page)
+                    self.assertNotIn("No high or review findings", page)
 
     def test_release_state_has_one_shared_precedence(self) -> None:
         summary = {
+            "manifest_files": 1,
+            "files_inspected": 1,
             "manifest_recheck_passed": True,
             "release_tree_recheck_passed": True,
             "findings_high": 0,
@@ -3322,6 +3346,9 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual([(False, True)], calls)
         self.assertIn("recording.mff", report.files_inspected)
         self.assertIn("recording.mff/info.xml", report.files_inspected)
+        from neurodata_security_audit.models import inspection_counts
+        # Both the recording directory and its XML are metadata targets.
+        self.assertEqual(inspection_counts(report.to_dict()), dict(full=2, bounded=0, partial=0, skipped=0))
         self.assertTrue(
             {"LINKED_SOURCE_ID", "EXACT_RECORDING_DATE"}
             <= {finding.code for finding in report.findings}
@@ -4332,8 +4359,8 @@ class ScannerTests(unittest.TestCase):
             "limits.",
             rendered,
         )
-        self.assertIn("1 file skipped.", rendered)
-        self.assertNotIn("1 files skipped.", rendered)
+        self.assertIn("Skipped: 1", rendered)
+        self.assertIn("Full metadata: 1", rendered)
 
     def test_html_report_starts_with_a_plain_release_decision(self) -> None:
         high = Finding(
@@ -4392,7 +4419,7 @@ class ScannerTests(unittest.TestCase):
             ),
             (
                 "clean",
-                ScanReport(scanner_version="test"),
+                self._clean_report(),
                 "Not confirmed yet.",
                 "found no blocker, but the coverage and format limits",
                 "This report is not approval to share.",
@@ -4409,7 +4436,7 @@ class ScannerTests(unittest.TestCase):
                 self.assertIn('aria-labelledby="share-decision-title"', rendered)
 
     def test_html_report_separates_finding_list_from_release_clearance(self) -> None:
-        stable = render_html(ScanReport(scanner_version="test"))
+        stable = render_html(self._clean_report())
         unstable = render_html(
             ScanReport(
                 scanner_version="test",
@@ -4471,10 +4498,8 @@ class ScannerTests(unittest.TestCase):
             )
         self.assertIn('href="#coverage-gaps"', rendered)
         self.assertIn("HOLD — manually review 1 listed entry", rendered)
-        self.assertIn(
-            "1 listed entry needs manual review and is not counted as inspected.",
-            rendered,
-        )
+        self.assertNotIn("not counted as inspected", rendered)
+        self.assertIn("Skipped: 1", rendered)
 
     def test_integrity_failure_overrides_all_remediation_states(self) -> None:
         cases = (
@@ -4548,7 +4573,7 @@ class ScannerTests(unittest.TestCase):
         self.assertIn('href="#inventory"', rendered)
         self.assertIn('href="#all-findings"', rendered)
         self.assertIn('href="#coverage"', rendered)
-        self.assertIn("Files inspected by the scanner", rendered)
+        self.assertIn("Full metadata: 1", rendered)
         self.assertNotIn("Cross-file references checked", rendered)
         self.assertNotIn("Valid cross-file references", rendered)
         self.assertIn("1 / 1", rendered)
@@ -4654,7 +4679,7 @@ class ScannerTests(unittest.TestCase):
             ),
             (
                 "clean",
-                ScanReport(scanner_version="test"),
+                self._clean_report(),
                 "areas checked. This is",
             ),
         )
@@ -4691,6 +4716,89 @@ class ScannerTests(unittest.TestCase):
         html = (output / "audit.html").read_text(encoding="utf-8")
         self.assertIn("<!doctype html>", html)
         self.assertNotIn("alice@example.org", html)
+
+    def test_short_headers_are_skipped_not_bounded(self) -> None:
+        from neurodata_security_audit.models import inspection_counts
+        _write_edf(self.root / "control.edf", "X", "", "")
+        (self.root / "short.edf").write_bytes(b"x")
+        (self.root / "short.bdf").write_bytes(b"x" * 255)
+        data = scan_dataset(self.root).to_dict()
+        self.assertEqual(inspection_counts(data), dict(full=0, bounded=1, partial=0, skipped=2))
+        self.assertEqual(data["summary"]["unsupported_manual_review"], 2)
+
+    def test_masked_paths_do_not_merge_reader_activity(self) -> None:
+        from neurodata_security_audit.scanner import _redact_report_paths
+        from neurodata_security_audit.detectors import KnownTermMatcher
+        from neurodata_security_audit.models import inspection_counts, SkippedFile
+        good, bad = "Alice.json", "ALICE.json"
+        report = ScanReport(scanner_version="test", files_inspected=[good, bad],
+                            skipped_files=[SkippedFile(bad, "Malformed")],
+                            coverage=[CoverageEntry(good, "file", "fully_inspected_metadata", "OK"),
+                                      CoverageEntry(bad, "file", "unsupported_manual_review", "Malformed")])
+        masked = _redact_report_paths(report, KnownTermMatcher(("Alice",)))
+        self.assertNotIn("alice", render_json(masked).lower())
+        self.assertEqual(inspection_counts(masked.to_dict()), dict(full=1, bounded=0, partial=1, skipped=0))
+
+    def test_independent_coverage_matrix(self) -> None:
+        # Literal expectations: full, bounded, partial, skipped. Do not derive
+        # these from the report's overlapping schema-2 activity lists.
+        from neurodata_security_audit.models import inspection_counts
+        cases = [
+            ({}, "no_data", (0, 0, 0, 0)),
+            ({"nested/": ""}, "no_data", (0, 0, 0, 0)),
+            ({"nested/a.eeg": "signal"}, "insufficient_coverage", (0, 0, 0, 1)),
+            ({"a.xyz": "unknown"}, "coverage_gaps", (0, 0, 0, 1)),
+            ({"a.json": "{}", "x.eeg": "signal"}, "clear", (1, 0, 0, 1)),
+            ({"a.json": "{", "b.json": "{}"}, "review_findings", (1, 0, 1, 0)),
+            ({"a.json": '{"email":"probe@example.org"', "x.eeg": "signal"},
+             "high_findings", (0, 0, 1, 1)),
+            ({"a.edf": ""}, "coverage_gaps", (0, 0, 0, 1)),
+            ({"a.set": "version https://git-lfs.github.com/spec/v1\n"},
+             "coverage_gaps", (0, 0, 0, 1)),
+        ]
+        for i, (files, state, expected) in enumerate(cases):
+            with self.subTest(case=i):
+                root = self.root / str(i)
+                root.mkdir()
+                for name, value in files.items():
+                    path = root / name
+                    if name.endswith("/"):
+                        path.mkdir()
+                    else:
+                        path.parent.mkdir(exist_ok=True)
+                        path.write_text(value, encoding="utf-8")
+                report = scan_dataset(root)
+                data = report.to_dict()
+                self.assertEqual(classify_release(data["summary"])[0], state)
+                counts = inspection_counts(data)
+                self.assertEqual(tuple(counts[k] for k in ("full", "bounded", "partial", "skipped")), expected)
+                for render in (render_json, render_markdown, render_html):
+                    self.assertNotIn("probe@example.org", render(report))
+
+    def test_partial_text_is_not_counted_twice_in_views(self) -> None:
+        (self.root / "bad.json").write_text('{"field":', encoding="utf-8")
+        report = scan_dataset(self.root)
+        for text in (render_html(report), render_markdown(report)):
+            self.assertIn("Full metadata: 0", text)
+            self.assertIn("Partial: 1", text)
+            self.assertIn("Skipped: 0", text)
+            self.assertNotIn("not counted as inspected", text)
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main(["scan", str(self.root)]), 0)
+        self.assertIn("inspected=0 partial=1 skipped=0", stdout.getvalue())
+
+    def test_cli_holds_without_changing_exit_codes(self) -> None:
+        for name, label in [("", "NO DATA"), ("signal.eeg", "INSUFFICIENT COVERAGE"),
+                            ("unknown.xyz", "manual review"), ("bad.json", "curator review")]:
+            with self.subTest(name=name):
+                if name:
+                    (self.root / name).write_bytes(b"synthetic")
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    self.assertEqual(main(["scan", str(self.root)]), 0)
+                self.assertIn("RELEASE STATE: HOLD", stdout.getvalue())
+                self.assertIn(label, stdout.getvalue())
 
     def test_cli_clean_scan_still_requires_release_decision(self) -> None:
         (self.root / "README").write_text("Synthetic dataset\n", encoding="utf-8")
