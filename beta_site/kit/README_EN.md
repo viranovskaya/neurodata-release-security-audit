@@ -203,13 +203,11 @@ not a release decision.
 |---:|---|---|
 | 2 | `STOP` | The scan, integrity check, or report writing failed. Do not use the report as a release decision. |
 | 1 | `HOLD` | The scan completed and a high-priority finding requires review before release. |
-| 0 | `NOT APPROVED` | The scan completed without a high-priority finding, but findings, coverage gaps, and format limits still require a human decision. |
+| 0 | `HOLD` or `NOT APPROVED` | No high-priority finding. Read the report before deciding. |
 
-The HTML report separately summarises the curator decision. It may display
-`HOLD` for unresolved review findings or coverage gaps even when the command
-exits with status 0. The local interface may describe the same situation as
-`Review required`. These labels do not mean the scan failed, and exit status 0
-is not approval to publish.
+HOLD also applies to unresolved review findings, incomplete coverage, an empty
+folder or no metadata inspected. Full, bounded, partial and skipped counts
+refer to metadata targets, not signal samples. Exit status 0 never approves sharing.
 
 ## Feedback and safety
 
